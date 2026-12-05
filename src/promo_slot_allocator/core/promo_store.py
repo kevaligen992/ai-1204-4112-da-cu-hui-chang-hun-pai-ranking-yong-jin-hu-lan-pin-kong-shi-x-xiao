@@ -52,6 +52,24 @@ class SlotBudgetError(PromoAllocatorError):
     code = "SLOT_BUDGET_ERROR"
 
 
+class IdempotencyConflictError(PromoAllocatorError):
+    """Raised when the same order number is retried with a changed request payload."""
+
+    code = "IDEMPOTENCY_CONTENT_MISMATCH"
+
+
+class SeckillQuotaExhaustedError(PromoAllocatorError):
+    """Raised when a brand/shop hourly seckill quota has no remaining capacity."""
+
+    code = "SECKILL_QUOTA_EXHAUSTED"
+
+
+class SeckillOrderStateError(PromoAllocatorError):
+    """Raised when an order is resumed/confirmed in an incompatible lifecycle state."""
+
+    code = "SECKILL_ORDER_STATE_CONFLICT"
+
+
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS promo_policies (
@@ -135,6 +153,112 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         net_margin_rate TEXT NOT NULL,
         reason TEXT NOT NULL,
         FOREIGN KEY (receipt_id) REFERENCES slot_receipts(receipt_id) ON DELETE CASCADE
+    )
+    """,
+    # ------------------------------------------------------------------ #
+    # M8 seckill_settlement: last-slot adjudication & freq-cap settlement
+    # ------------------------------------------------------------------ #
+    """
+    CREATE TABLE IF NOT EXISTS seckill_hourly_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        venue_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        window_bucket TEXT NOT NULL,
+        brand_id TEXT NOT NULL,
+        shop_id TEXT NOT NULL,
+        brand_capacity INTEGER NOT NULL,
+        shop_capacity INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(venue_id, campaign_id, window_bucket, brand_id, shop_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS seckill_order_entries (
+        order_no TEXT PRIMARY KEY,
+        request_fingerprint TEXT NOT NULL,
+        venue_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        window_bucket TEXT NOT NULL,
+        brand_id TEXT NOT NULL,
+        shop_id TEXT NOT NULL,
+        sku_id TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        reserved_brand_qty INTEGER NOT NULL DEFAULT 0,
+        reserved_shop_qty INTEGER NOT NULL DEFAULT 0,
+        last_slot_flag INTEGER NOT NULL DEFAULT 0,
+        receipt_id TEXT,
+        fail_reason TEXT,
+        request_payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_seckill_order_entries_scope
+    ON seckill_order_entries (venue_id, campaign_id, window_bucket, brand_id, shop_id, state)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS seckill_quota_journal (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_no TEXT NOT NULL,
+        venue_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        window_bucket TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        movement_type TEXT NOT NULL,
+        delta INTEGER NOT NULL,
+        balance_after INTEGER NOT NULL,
+        receipt_id TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_seckill_quota_journal_scope
+    ON seckill_quota_journal (venue_id, campaign_id, window_bucket, entity_type, entity_id, id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS seckill_receipts (
+        receipt_id TEXT PRIMARY KEY,
+        order_no TEXT NOT NULL UNIQUE,
+        request_fingerprint TEXT NOT NULL,
+        venue_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        window_bucket TEXT NOT NULL,
+        brand_id TEXT NOT NULL,
+        shop_id TEXT NOT NULL,
+        sku_id TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        last_slot_flag INTEGER NOT NULL,
+        last_slot_decision_id TEXT,
+        settled_brand_qty INTEGER NOT NULL,
+        settled_shop_qty INTEGER NOT NULL,
+        audit_digest TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS last_slot_decisions (
+        decision_id TEXT PRIMARY KEY,
+        venue_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        window_bucket TEXT NOT NULL,
+        brand_id TEXT NOT NULL,
+        shop_id TEXT NOT NULL,
+        order_no TEXT NOT NULL,
+        remaining_before_brand INTEGER NOT NULL,
+        remaining_before_shop INTEGER NOT NULL,
+        requested_qty INTEGER NOT NULL,
+        contended INTEGER NOT NULL,
+        policy_mode TEXT NOT NULL,
+        chosen_side TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        metrics_json TEXT NOT NULL,
+        rationale TEXT NOT NULL,
+        created_at TEXT NOT NULL
     )
     """,
 )

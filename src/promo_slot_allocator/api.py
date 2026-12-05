@@ -14,15 +14,18 @@ from urllib.parse import parse_qs, urlparse
 
 from promo_slot_allocator import __version__
 from promo_slot_allocator.core.promo_store import (
+    IdempotencyConflictError,
     InvalidCandidateError,
     MarginViolationError,
     PolicyOverlapError,
     PromoAllocatorError,
     ReceiptNotFoundError,
+    SeckillOrderStateError,
     SlotBudgetError,
 )
 from promo_slot_allocator.promo_receipt_store.contracts import ReceiptQueryFilter
 from promo_slot_allocator.promo_receipt_store.service import PromoReceiptService
+from promo_slot_allocator.seckill_settlement.service import SeckillSettlementService
 
 API_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness & SQLite WAL status check"},
@@ -31,6 +34,11 @@ API_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/policy/publish", "summary": "Publish versioned campaign slot policy"},
     {"method": "GET", "path": "/api/policy/current", "summary": "Inspect active policy and history"},
     {"method": "GET", "path": "/api/receipts", "summary": "Query persisted allocation receipts"},
+    {"method": "POST", "path": "/api/seckill/settle", "summary": "Settle concurrent seckill order with last-slot adjudication & freq-cap ledger"},
+    {"method": "POST", "path": "/api/seckill/resume", "summary": "Resume an interrupted PROCESSING seckill order and reconcile quota"},
+    {"method": "POST", "path": "/api/seckill/recover", "summary": "Recover all stuck PROCESSING seckill orders after a process restart"},
+    {"method": "GET", "path": "/api/seckill/reconcile", "summary": "Cross-check quota journal, order states and receipts"},
+    {"method": "GET", "path": "/api/seckill/decisions", "summary": "Query persisted last-slot adjudication evidence"},
 )
 
 
@@ -39,6 +47,8 @@ def dispatch_promo_api(
     method: str,
     raw_target: str,
     body: dict[str, Any] | None = None,
+    *,
+    seckill_service: SeckillSettlementService | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Pure HTTP routing dispatcher supporting in-process tests and live ThreadingHTTPServer."""
     parsed = urlparse(raw_target)
@@ -127,11 +137,69 @@ def dispatch_promo_api(
                 "receipts": [item.to_dict() for item in items],
             }
 
+        # ------------------------------------------------- M8 seckill routes -- #
+        if path.startswith("/api/seckill"):
+            if seckill_service is None:
+                return int(HTTPStatus.SERVICE_UNAVAILABLE), {
+                    "error": "SECKILL_SERVICE_UNAVAILABLE",
+                    "message": "Seckill settlement service is not wired",
+                }
+
+            if verb == "POST" and path == "/api/seckill/settle":
+                if not isinstance(body, dict):
+                    return int(HTTPStatus.BAD_REQUEST), {
+                        "error": "INVALID_JSON_BODY",
+                        "message": "Expected JSON object body",
+                    }
+                result = seckill_service.settle(body)
+                return int(HTTPStatus.OK), result.to_dict()
+
+            if verb == "POST" and path == "/api/seckill/resume":
+                if not isinstance(body, dict) or "order_no" not in body:
+                    return int(HTTPStatus.BAD_REQUEST), {
+                        "error": "INVALID_JSON_BODY",
+                        "message": "Expected JSON body containing order_no",
+                    }
+                result = seckill_service.resume(str(body["order_no"]))
+                return int(HTTPStatus.OK), result.to_dict()
+
+            if verb == "POST" and path == "/api/seckill/recover":
+                filters = body if isinstance(body, dict) else {}
+                results = seckill_service.recover_pending(**filters)
+                return int(HTTPStatus.OK), {
+                    "recovered_count": len(results),
+                    "results": [item.to_dict() for item in results],
+                }
+
+            if verb == "GET" and path == "/api/seckill/reconcile":
+                report = seckill_service.reconcile(
+                    venue_id=(query.get("venue_id") or [None])[0],
+                    campaign_id=(query.get("campaign_id") or [None])[0],
+                    window_bucket=(query.get("window_bucket") or [None])[0],
+                )
+                return int(HTTPStatus.OK), report.to_dict()
+
+            if verb == "GET" and path == "/api/seckill/decisions":
+                decisions = seckill_service.list_decisions(
+                    venue_id=(query.get("venue_id") or [None])[0],
+                    window_bucket=(query.get("window_bucket") or [None])[0],
+                    brand_id=(query.get("brand_id") or [None])[0],
+                    limit=int((query.get("limit") or ["50"])[0]),
+                )
+                return int(HTTPStatus.OK), {
+                    "count": len(decisions),
+                    "decisions": decisions,
+                }
+
         return int(HTTPStatus.NOT_FOUND), {
             "error": "ROUTE_NOT_FOUND",
             "message": f"No handler for {verb} {path}",
         }
 
+    except IdempotencyConflictError as exc:
+        return int(HTTPStatus.CONFLICT), {"error": exc.code, "message": str(exc)}
+    except SeckillOrderStateError as exc:
+        return int(HTTPStatus.CONFLICT), {"error": exc.code, "message": str(exc)}
     except PolicyOverlapError as exc:
         return int(HTTPStatus.CONFLICT), {"error": exc.code, "message": str(exc)}
     except ReceiptNotFoundError as exc:
@@ -148,8 +216,12 @@ def create_http_server(
     service: PromoReceiptService,
     host: str = "0.0.0.0",
     port: int = 8000,
+    *,
+    seckill_service: SeckillSettlementService | None = None,
 ) -> ThreadingHTTPServer:
     """Build a ThreadingHTTPServer bound to a PromoReceiptService instance."""
+
+    resolved_seckill = seckill_service or SeckillSettlementService(service.store)
 
     class PromoRequestHandler(BaseHTTPRequestHandler):
         def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
@@ -178,7 +250,9 @@ def create_http_server(
             return parsed, None
 
         def do_GET(self) -> None:  # noqa: N802
-            status, payload = dispatch_promo_api(service, "GET", self.path)
+            status, payload = dispatch_promo_api(
+                service, "GET", self.path, seckill_service=resolved_seckill
+            )
             self._send_json(status, payload)
 
         def do_POST(self) -> None:  # noqa: N802
@@ -186,7 +260,13 @@ def create_http_server(
             if err is not None:
                 self._send_json(int(HTTPStatus.BAD_REQUEST), {"error": "BAD_JSON", "message": err})
                 return
-            status, payload = dispatch_promo_api(service, "POST", self.path, body=body)
+            status, payload = dispatch_promo_api(
+                service,
+                "POST",
+                self.path,
+                body=body,
+                seckill_service=resolved_seckill,
+            )
             self._send_json(status, payload)
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -210,8 +290,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     service = PromoReceiptService(args.db)
-    server = create_http_server(service, host=args.host, port=args.port)
-    print(f"promo_slot_allocator HTTP API listening on http://{args.host}:{args.port} (db={args.db})")
+    seckill_service = SeckillSettlementService(service.store)
+    # Startup sweep: repair any order left PROCESSING by a previous hard crash.
+    recovered = seckill_service.recover_pending()
+    server = create_http_server(
+        service,
+        host=args.host,
+        port=args.port,
+        seckill_service=seckill_service,
+    )
+    print(
+        f"promo_slot_allocator HTTP API listening on http://{args.host}:{args.port} "
+        f"(db={args.db}, seckill_recovered={len(recovered)})"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

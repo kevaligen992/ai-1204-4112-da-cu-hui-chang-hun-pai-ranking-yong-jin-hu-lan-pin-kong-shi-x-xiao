@@ -1,0 +1,60 @@
+{
+  "description": "同一品牌 BR-AURA 在 2026-11-11T22 小时桶末位坑位的并发秒杀争抢样例",
+  "hourly_quota": {
+    "brand_hourly_capacity": 1,
+    "shop_hourly_capacity": 2
+  },
+  "base_order": {
+    "venue_id": "double11_main_hall",
+    "campaign_id": "cmp_2026_d11_peak",
+    "now_iso": "2026-11-11T22:40:00+00:00",
+    "brand_id": "BR-AURA",
+    "shop_id": "SH-AURA-01",
+    "sku_id": "SKU-1001",
+    "quantity": 1
+  },
+  "peak_congestion_context": {
+    "queue_depth": 20,
+    "inflight_requests": 24,
+    "minutes_left_in_bucket": 20
+  },
+  "bucket_closing_context": {
+    "queue_depth": 20,
+    "inflight_requests": 24,
+    "minutes_left_in_bucket": 2
+  },
+  "quiet_context": {
+    "queue_depth": 1,
+    "inflight_requests": 2,
+    "minutes_left_in_bucket": 20
+  },
+  "orders": [
+    {
+      "order_no": "SK-20261111-2200-0001",
+      "policy_mode": "WAIT_CONFIRM",
+      "business_context": {
+        "queue_depth": 1,
+        "inflight_requests": 2,
+        "minutes_left_in_bucket": 20
+      }
+    },
+    {
+      "order_no": "SK-20261111-2200-0002",
+      "policy_mode": "LEAVE_EMPTY",
+      "business_context": {
+        "queue_depth": 20,
+        "inflight_requests": 24,
+        "minutes_left_in_bucket": 20
+      }
+    },
+    {
+      "order_no": "SK-20261111-2200-0003",
+      "policy_mode": "AUTO",
+      "business_context": {
+        "queue_depth": 20,
+        "inflight_requests": 24,
+        "minutes_left_in_bucket": 20
+      }
+    }
+  ]
+}

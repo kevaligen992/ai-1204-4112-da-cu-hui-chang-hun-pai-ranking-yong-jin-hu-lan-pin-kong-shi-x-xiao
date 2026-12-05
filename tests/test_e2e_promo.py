@@ -10,6 +10,7 @@ import unittest
 from promo_slot_allocator.api import dispatch_promo_api
 from promo_slot_allocator.cli import run_degraded_workflow, run_demo_workflow
 from promo_slot_allocator.promo_receipt_store.service import PromoReceiptService
+from promo_slot_allocator.seckill_settlement.service import SeckillSettlementService
 
 
 def _load_sample(name: str) -> dict:
@@ -112,6 +113,105 @@ class TestPromoSlotAllocatorE2E(unittest.TestCase):
         code, body = dispatch_promo_api(self.service, "GET", "/api/nonexistent")
         self.assertEqual(code, 404)
         self.assertEqual(body["error"], "ROUTE_NOT_FOUND")
+
+
+class TestSeckillHttpApiE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="test_e2e_seckill_")
+        self.db_path = Path(self._tmp.name) / "seckill_e2e.sqlite3"
+        self.promo_service = PromoReceiptService(self.db_path)
+        self.seckill_service = SeckillSettlementService(
+            self.promo_service.store,
+            config={
+                "seckill_settlement": {
+                    "brand_hourly_capacity": 1,
+                    "shop_hourly_capacity": 2,
+                }
+            },
+        )
+        self.order = {
+            "order_no": "SK-E2E-0001",
+            "venue_id": "double11_main_hall",
+            "campaign_id": "cmp_2026_d11_peak",
+            "now_iso": "2026-11-11T22:40:00+00:00",
+            "brand_id": "BR-AURA",
+            "shop_id": "SH-AURA-01",
+            "sku_id": "SKU-1001",
+            "policy_mode": "WAIT_CONFIRM",
+        }
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _dispatch(self, method: str, path: str, body=None):
+        return dispatch_promo_api(
+            self.promo_service,
+            method,
+            path,
+            body=body,
+            seckill_service=self.seckill_service,
+        )
+
+    def test_seckill_routes_registered(self) -> None:
+        code, body = dispatch_promo_api(self.promo_service, "GET", "/routes")
+        self.assertEqual(code, 200)
+        paths = {route["path"] for route in body["routes"]}
+        self.assertIn("/api/seckill/settle", paths)
+        self.assertIn("/api/seckill/reconcile", paths)
+
+    def test_settle_replay_conflict_and_reconcile_endpoints(self) -> None:
+        code_settle, body_settle = self._dispatch(
+            "POST", "/api/seckill/settle", body=dict(self.order)
+        )
+        self.assertEqual(code_settle, 200)
+        self.assertEqual(body_settle["state"], "SETTLED")
+
+        # Same-parameter retry is an idempotent replay, not a second deduction.
+        code_replay, body_replay = self._dispatch(
+            "POST", "/api/seckill/settle", body=dict(self.order)
+        )
+        self.assertEqual(code_replay, 200)
+        self.assertTrue(body_replay["idempotent_replay"])
+
+        # Same order number with changed content -> 409 Conflict.
+        changed = {**self.order, "sku_id": "SKU-CHANGED"}
+        code_conflict, body_conflict = self._dispatch(
+            "POST", "/api/seckill/settle", body=changed
+        )
+        self.assertEqual(code_conflict, 409)
+        self.assertEqual(body_conflict["error"], "IDEMPOTENCY_CONTENT_MISMATCH")
+
+        code_dec, body_dec = self._dispatch(
+            "GET", "/api/seckill/decisions?brand_id=BR-AURA"
+        )
+        self.assertEqual(code_dec, 200)
+        self.assertEqual(body_dec["count"], 1)
+        self.assertEqual(body_dec["decisions"][0]["chosen_side"], "HOLD_LAST_SLOT")
+
+        code_rec, body_rec = self._dispatch("GET", "/api/seckill/reconcile")
+        self.assertEqual(code_rec, 200)
+        self.assertTrue(body_rec["balanced"])
+        self.assertEqual(body_rec["processing_orders"], [])
+
+    def test_recover_endpoint_repairs_processing_order(self) -> None:
+        def crash_hook(order_no, context):
+            raise RuntimeError("simulated crash")
+
+        crashing = SeckillSettlementService(
+            self.promo_service.store,
+            config={"seckill_settlement": {"brand_hourly_capacity": 1, "shop_hourly_capacity": 2}},
+            crash_after_reserve_hook=crash_hook,
+        )
+        with self.assertRaises(RuntimeError):
+            crashing.settle(dict(self.order))
+
+        code, body = self._dispatch("POST", "/api/seckill/recover", body={})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["recovered_count"], 1)
+        self.assertEqual(body["results"][0]["state"], "SETTLED")
+
+        code_rec, body_rec = self._dispatch("GET", "/api/seckill/reconcile")
+        self.assertTrue(body_rec["balanced"])
 
 
 if __name__ == "__main__":

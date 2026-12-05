@@ -10,9 +10,13 @@ import sys
 import tempfile
 from typing import Any
 
-from promo_slot_allocator.core.promo_store import PolicyOverlapError, PromoAllocatorError
+from promo_slot_allocator.core.promo_store import (
+    PolicyOverlapError,
+    PromoAllocatorError,
+)
 from promo_slot_allocator.promo_receipt_store.contracts import ReceiptQueryFilter
 from promo_slot_allocator.promo_receipt_store.service import PromoReceiptService
+from promo_slot_allocator.seckill_settlement.service import SeckillSettlementService
 
 
 def _repo_root() -> Path:
@@ -116,6 +120,65 @@ def run_degraded_workflow(db_path: str | Path | None = None) -> dict[str, Any]:
         }
 
 
+def run_seckill_demo(db_path: str | Path | None = None) -> dict[str, Any]:
+    """Run last-slot contention, idempotency and crash-recovery demonstration for M8."""
+    sample_dir = _repo_root() / "sample_data"
+    scenario = _load_json(sample_dir / "seckill_last_slot_contention.json")
+    base = dict(scenario["base_order"])
+
+    with tempfile.TemporaryDirectory(prefix="promo_seckill_") as tmp_dir:
+        resolved_db = Path(db_path) if db_path else Path(tmp_dir) / "seckill.sqlite3"
+        store = PromoReceiptService(resolved_db).store
+        svc = SeckillSettlementService(
+            store,
+            config={
+                "seckill_settlement": {
+                    "brand_hourly_capacity": int(
+                        scenario["hourly_quota"]["brand_hourly_capacity"]
+                    ),
+                    "shop_hourly_capacity": int(
+                        scenario["hourly_quota"]["shop_hourly_capacity"]
+                    ),
+                }
+            },
+        )
+
+        settled_orders: list[dict[str, Any]] = []
+        rejected_orders: list[dict[str, Any]] = []
+        for order_spec in scenario["orders"]:
+            payload = {
+                **base,
+                "order_no": order_spec["order_no"],
+                "policy_mode": order_spec["policy_mode"],
+                "business_context": order_spec["business_context"],
+            }
+            result = svc.settle(payload).to_dict()
+            if result["state"] == "SETTLED":
+                settled_orders.append(result)
+            else:
+                rejected_orders.append(result)
+
+        # Idempotent replay of the first order must not double-deduct quota.
+        first_spec = scenario["orders"][0]
+        replay_payload = {
+            **base,
+            "order_no": first_spec["order_no"],
+            "policy_mode": first_spec["policy_mode"],
+            "business_context": first_spec["business_context"],
+        }
+        replay = svc.settle(replay_payload).to_dict()
+
+        report = svc.reconcile()
+        return {
+            "mode": "seckill",
+            "settled_orders": settled_orders,
+            "rejected_orders": rejected_orders,
+            "idempotent_replay": replay,
+            "decisions": svc.list_decisions(brand_id=base["brand_id"]),
+            "reconciliation": report.to_dict(),
+        }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="promo_slot_allocator",
@@ -126,6 +189,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("demo", help="Run end-to-end peak + encore policy rollover demo")
     sub.add_parser("degraded", help="Run degraded extreme-input edge-case scenario")
+    sub.add_parser(
+        "seckill-demo",
+        help="Run M8 seckill last-slot adjudication, idempotency and reconciliation demo",
+    )
+
+    seckill_cmd = sub.add_parser(
+        "seckill-settle", help="Settle one seckill order through the M8 freq-cap ledger"
+    )
+    seckill_cmd.add_argument("--input", required=True, help="Path to seckill order JSON")
+
+    sub.add_parser(
+        "seckill-reconcile", help="Cross-check seckill quota journal, orders and receipts"
+    )
+
+    seckill_dec = sub.add_parser(
+        "seckill-decisions", help="List persisted last-slot adjudication evidence"
+    )
+    seckill_dec.add_argument("--brand-id", default=None, help="Filter by brand_id")
+    seckill_dec.add_argument("--limit", type=int, default=20, help="Max decisions to return")
 
     pub_cmd = sub.add_parser("publish-policy", help="Publish a versioned campaign policy JSON")
     pub_cmd.add_argument("--input", required=True, help="Path to policy JSON payload")
@@ -154,6 +236,28 @@ def main(argv: list[str] | None = None) -> int:
             output = run_demo_workflow(args.db)
         elif args.command == "degraded":
             output = run_degraded_workflow(args.db)
+        elif args.command == "seckill-demo":
+            output = run_seckill_demo(args.db)
+        elif args.command == "seckill-settle":
+            svc = SeckillSettlementService(
+                PromoReceiptService(_default_db_path(args.db)).store
+            )
+            payload = _load_json(Path(args.input))
+            output = svc.settle(payload).to_dict()
+        elif args.command == "seckill-reconcile":
+            svc = SeckillSettlementService(
+                PromoReceiptService(_default_db_path(args.db)).store
+            )
+            output = svc.reconcile().to_dict()
+        elif args.command == "seckill-decisions":
+            svc = SeckillSettlementService(
+                PromoReceiptService(_default_db_path(args.db)).store
+            )
+            output = {
+                "count": 0,
+                "decisions": svc.list_decisions(brand_id=args.brand_id, limit=args.limit),
+            }
+            output["count"] = len(output["decisions"])
         elif args.command == "publish-policy":
             svc = PromoReceiptService(_default_db_path(args.db))
             payload = _load_json(Path(args.input))

@@ -16,6 +16,7 @@
 | M5 | `countdown_urgency_decay` | 大促倒计时紧迫度分段加权、过期秒杀压制与策略哈希驱动缓存失效 | `src/promo_slot_allocator/countdown_urgency_decay/contracts.py` `src/promo_slot_allocator/countdown_urgency_decay/urgency_curve_cache.py` `src/promo_slot_allocator/countdown_urgency_decay/service.py` | `tests/test_countdown_urgency_decay.py` |
 | M6 | `slot_constraint_solver` | Hamilton 最大余数法坑位整数守恒、广告间距约束与空候选安全降级指标 | `src/promo_slot_allocator/slot_constraint_solver/contracts.py` `src/promo_slot_allocator/slot_constraint_solver/quota_conserver.py` `src/promo_slot_allocator/slot_constraint_solver/service.py` | `tests/test_slot_constraint_solver.py` |
 | M7 | `promo_receipt_store` | SQLite WAL 坑位分配回执账本、幂等重放与 7 模块全链路编排 | `src/promo_slot_allocator/promo_receipt_store/contracts.py` `src/promo_slot_allocator/promo_receipt_store/receipt_ledger.py` `src/promo_slot_allocator/promo_receipt_store/service.py` | `tests/test_promo_receipt_store.py` |
+| M8 | `seckill_settlement` | 并发秒杀末位争抢裁定（等待确认/留空/AUTO 规则）、订单号幂等指纹、额度复式流水与崩溃恢复对账 | `src/promo_slot_allocator/seckill_settlement/contracts.py` `src/promo_slot_allocator/seckill_settlement/adjudication.py` `src/promo_slot_allocator/seckill_settlement/ledger.py` `src/promo_slot_allocator/seckill_settlement/service.py` | `tests/test_seckill_settlement.py` |
 
 ## 模块依赖图（DAG）
 
@@ -26,6 +27,7 @@
 - `M5` (`countdown_urgency_decay`) -> `M3`, `M4`（仅经由 `contracts` / `service`）
 - `M6` (`slot_constraint_solver`) -> `M4`, `M5`（仅经由 `contracts` / `service`）
 - `M7` (`promo_receipt_store`) -> `M1..M6`（仅经由 `contracts` / `service`）
+- `M8` (`seckill_settlement`) -> 仅依赖 `core.promo_store` 与 `M4` 的小时桶工具 `compute_window_bucket`，与 M1..M7 无环、物理隔离
 
 ## 跨模块状态传播验证
 
@@ -47,3 +49,7 @@
 | TRAP-54 | 策略更新缓存陈旧 | 策略发布修改 `urgency_gamma` 后若倒计时曲线缓存仅按 `(campaign_id, minute)` 索引将持续返回旧倍率；改用 `(venue_id, policy_hash, bucket_minute)` 并在哈希变化时自动驱逐旧条目 | `src/promo_slot_allocator/countdown_urgency_decay/urgency_curve_cache.py:126` | `tests/test_countdown_urgency_decay.py::TestCountdownUrgencyDecay::test_trap54_policy_publish_invalidates_stale_urgency_curve_cache` |
 | TRAP-24 | 整数坑位守恒 | 浮点通道占比直接取整或四舍五入会导致分配坑位总和漂移（如 10 坑三等分 3+3+3=9）；采用 Hamilton 最大余数法在满足广告上限前提下严格保证 `sum(quotas) == total_slots` | `src/promo_slot_allocator/slot_constraint_solver/quota_conserver.py:28` | `tests/test_slot_constraint_solver.py::TestSlotConstraintSolver::test_trap24_largest_remainder_strictly_conserves_total_slots` |
 | TRAP-43 | 空候选指标安全 | 当所有候选被护栏拦截或过期压制导致可用候选为 0 时，均值/NDCG 计算易触发 `ZeroDivisionError` 或 NaN；返回 `degraded_reason="NO_ELIGIBLE_CANDIDATES"` 与有限/空安全指标 | `src/promo_slot_allocator/slot_constraint_solver/quota_conserver.py:85` | `tests/test_slot_constraint_solver.py::TestSlotConstraintSolver::test_trap43_empty_eligible_pool_returns_safe_bounded_metrics` |
+| TRAP-61 | 并发末位超发 | 并发秒杀请求按“先读后写”检查额度会同时读到相同剩余量而双双成交，导致品牌/店铺本小时超发；将容量检查、`RESERVE` 流水与订单插入放进同一个 `BEGIN IMMEDIATE` 写事务，由 SQLite WAL 锁串行化，败者在锁内看到更新后余额并失败 | `src/promo_slot_allocator/seckill_settlement/service.py` `src/promo_slot_allocator/seckill_settlement/ledger.py` | `tests/test_seckill_settlement.py::TestConcurrentLastSlotContention::test_wait_confirm_never_over_issues_brand_capacity_under_race` |
+| TRAP-62 | 幂等键复用与重复扣减 | 仅以订单号判重无法识别“同号改内容”，而同参重试又可能重复落额度；对剔除单号的业务字段计算 SHA-256 指纹，指纹不一致返回 `409 IDEMPOTENCY_CONTENT_MISMATCH`，一致则回放原回执且不新增 `RESERVE` 流水 | `src/promo_slot_allocator/seckill_settlement/contracts.py` `src/promo_slot_allocator/seckill_settlement/service.py` | `tests/test_seckill_settlement.py::TestSeckillSettlementService::test_same_order_changed_content_is_rejected` `tests/test_seckill_settlement.py::TestSeckillSettlementService::test_same_order_same_params_replay_does_not_double_deduct` |
+| TRAP-63 | 预留与回执非原子 | 额度预留提交后、回执写入前崩溃会留下“只扣额度查不到回执”的悬挂订单；引入 `PROCESSING` 两阶段状态、可注入崩溃钩子与 `recover_pending()` 启动扫描，恢复时复用已落库预留继续确认，对账报告同时校验流水余额、负余额事件与无回执结算单 | `src/promo_slot_allocator/seckill_settlement/service.py` | `tests/test_seckill_settlement.py::TestSeckillSettlementService::test_crash_after_reserve_resume_repairs_quota_and_receipt` `tests/test_seckill_settlement.py::TestSeckillSettlementService::test_reconcile_detects_receiptless_settled_order` |
+| TRAP-64 | 末位裁定留痕撞键 | 裁定 ID 若只按业务指标做确定性哈希，多个订单在相同拥堵指标下会生成相同 `decision_id` 撞唯一约束并回滚成悬挂事务；将 `order_no` 纳入哈希，既保持同单复算稳定又保证跨单唯一 | `src/promo_slot_allocator/seckill_settlement/adjudication.py` | `tests/test_seckill_settlement.py::TestConcurrentLastSlotContention::test_leave_empty_never_over_issues_and_records_each_adjudication` |
