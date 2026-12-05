@@ -1,0 +1,74 @@
+{
+  "service_name": "promo_slot_allocator",
+  "default_venue": "double11_main_hall",
+  "default_total_slots": 12,
+  "intent_temperature": 1.15,
+  "ips_propensity_floor": 0.08,
+  "ips_max_weight": 8.0,
+  "default_channel_ratios": {
+    "organic": 0.55,
+    "sponsored_ad": 0.25,
+    "flash_deal": 0.20
+  },
+  "default_policy": {
+    "campaign_id": "cmp_2026_d11_peak",
+    "venue_id": "double11_main_hall",
+    "version": 1,
+    "effective_from": "2026-11-11T00:00:00+00:00",
+    "effective_to": "2026-11-12T00:00:00+00:00",
+    "ad_ratio_cap": 0.30,
+    "flash_ratio_target": 0.25,
+    "brand_window_cap": 2,
+    "shop_window_cap": 2,
+    "min_ad_gap": 2,
+    "urgency_gamma": 0.45,
+    "post_deadline_penalty": 0.15,
+    "gateway_fee_rate": "0.006"
+  },
+  "margin_rules": [
+    {
+      "rule_id": "MR_GLOBAL_BASE",
+      "scope_type": "global",
+      "scope_value": "*",
+      "priority": 10,
+      "min_margin_rate": "0.0800",
+      "min_commission_rate": "0.0300",
+      "allow_ad_offset": true,
+      "max_subsidy_ratio": "0.2500",
+      "action_on_breach": "DEMOTED"
+    },
+    {
+      "rule_id": "MR_CAT_3C",
+      "scope_type": "category",
+      "scope_value": "consumer_electronics",
+      "priority": 40,
+      "min_margin_rate": "0.0550",
+      "min_commission_rate": "0.0250",
+      "allow_ad_offset": true,
+      "max_subsidy_ratio": "0.2000",
+      "action_on_breach": "BLOCKED"
+    },
+    {
+      "rule_id": "MR_CAT_BEAUTY",
+      "scope_type": "category",
+      "scope_value": "beauty_skincare",
+      "priority": 45,
+      "min_margin_rate": "0.1400",
+      "min_commission_rate": "0.0500",
+      "allow_ad_offset": true,
+      "max_subsidy_ratio": "0.3000",
+      "action_on_breach": "DEMOTED"
+    },
+    {
+      "rule_id": "MR_LOSS_LEADER_HARD",
+      "scope_type": "tier",
+      "scope_value": "loss_leader_watch",
+      "priority": 90,
+      "min_margin_rate": "0.0200",
+      "min_commission_rate": "0.0150",
+      "allow_ad_offset": false,
+      "max_subsidy_ratio": "0.1500",
+      "action_on_breach": "BLOCKED"
+    }
+  ]
+}

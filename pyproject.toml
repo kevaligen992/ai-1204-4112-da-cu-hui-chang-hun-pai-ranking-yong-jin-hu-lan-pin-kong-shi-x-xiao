@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "promo_slot_allocator"
+
+[project]
+name = "promo-slot-allocator"
+version = "1.0.0"
+description = "大促会场混排多目标精排、坑位佣金护栏与品牌频控时效重排服务"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+promo-slot-allocator = "promo_slot_allocator.cli:main"

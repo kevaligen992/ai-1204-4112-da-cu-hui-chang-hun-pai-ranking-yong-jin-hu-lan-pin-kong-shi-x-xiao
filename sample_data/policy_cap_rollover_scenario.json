@@ -1,0 +1,19 @@
+{
+  "scenario": "policy_rollover_and_brand_cap",
+  "venue_id": "double11_main_hall",
+  "policy_v2_encore": {
+    "campaign_id": "cmp_2026_d11_encore",
+    "venue_id": "double11_main_hall",
+    "version": 2,
+    "effective_from": "2026-11-12T00:00:00+00:00",
+    "effective_to": "2026-11-13T00:00:00+00:00",
+    "ad_ratio_cap": 0.20,
+    "flash_ratio_target": 0.35,
+    "brand_window_cap": 1,
+    "shop_window_cap": 1,
+    "min_ad_gap": 3,
+    "urgency_gamma": 0.75,
+    "post_deadline_penalty": 0.10,
+    "gateway_fee_rate": "0.006"
+  }
+}

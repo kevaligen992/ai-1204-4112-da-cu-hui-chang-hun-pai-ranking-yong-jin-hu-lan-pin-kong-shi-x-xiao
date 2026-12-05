@@ -1,0 +1,76 @@
+{
+  "scenario": "degraded_extreme_inputs",
+  "venue_id": "double11_main_hall",
+  "now_iso": "2026-11-11T23:15:00+00:00",
+  "extreme_intent": {
+    "user_id": "u_extreme_901",
+    "flash_clicks_1h": 42,
+    "coupon_claims_24h": 0,
+    "brand_repeat_orders": 0,
+    "organic_browse_depth": 1,
+    "cart_value_cny": 0.0,
+    "channel_logits": {
+      "flash_burst": 480.0,
+      "coupon_hunter": -460.0,
+      "brand_loyal": -320.0,
+      "organic_browse": 478.5
+    }
+  },
+  "overlapping_policy": {
+    "campaign_id": "cmp_2026_d11_conflict",
+    "venue_id": "double11_main_hall",
+    "version": 2,
+    "effective_from": "2026-11-11T12:00:00+00:00",
+    "effective_to": "2026-11-12T06:00:00+00:00",
+    "ad_ratio_cap": 0.25,
+    "flash_ratio_target": 0.25,
+    "brand_window_cap": 2,
+    "shop_window_cap": 2,
+    "min_ad_gap": 2,
+    "urgency_gamma": 0.50,
+    "post_deadline_penalty": 0.15,
+    "gateway_fee_rate": "0.006"
+  },
+  "degraded_candidates": [
+    {
+      "sku_id": "SKU-LOSS-01",
+      "brand_id": "BR-NEG",
+      "shop_id": "SH-NEG-01",
+      "category": "consumer_electronics",
+      "channel": "sponsored_ad",
+      "tier": "loss_leader_watch",
+      "list_price": "199.00",
+      "platform_subsidy": "50.00",
+      "landed_cost": "172.00",
+      "commission_rate": "0.0100",
+      "ad_bid_cpm": "88.00",
+      "predicted_ctr": 0.210,
+      "predicted_cvr": 0.190,
+      "historical_position": 18,
+      "logged_propensity": 0.005,
+      "stock_remaining": 30,
+      "stock_initial": 100,
+      "countdown_end_iso": "2026-11-11T23:45:00+00:00"
+    },
+    {
+      "sku_id": "SKU-EXPIRED-02",
+      "brand_id": "BR-OLD",
+      "shop_id": "SH-OLD-01",
+      "category": "beauty_skincare",
+      "channel": "flash_deal",
+      "tier": "flagship",
+      "list_price": "320.00",
+      "platform_subsidy": "20.00",
+      "landed_cost": "170.00",
+      "commission_rate": "0.0700",
+      "ad_bid_cpm": "0.00",
+      "predicted_ctr": 0.160,
+      "predicted_cvr": 0.180,
+      "historical_position": 20,
+      "logged_propensity": 0.001,
+      "stock_remaining": 5,
+      "stock_initial": 200,
+      "countdown_end_iso": "2026-11-11T22:30:00+00:00"
+    }
+  ]
+}
